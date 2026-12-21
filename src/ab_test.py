@@ -8,8 +8,11 @@ from pathlib import Path
 import zipfile
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
+import statsmodels.formula.api as smf
 from scipy import stats
+from statsmodels.stats.power import TTestIndPower
 
 ROOT = Path(__file__).resolve().parents[1]
 RAW = ROOT / "data" / "raw"
@@ -33,7 +36,7 @@ def main() -> None:
 
     # One number per store: average weekly sales over the 4-week test.
     stores = (
-        df.groupby(["LocationID", "Promotion", "MarketSize"], as_index=False)
+        df.groupby(["LocationID", "Promotion", "MarketID", "MarketSize"], as_index=False)
         .SalesInThousands.mean()
     )
     groups = {p: g.SalesInThousands.values for p, g in stores.groupby("Promotion")}
@@ -112,6 +115,60 @@ def main() -> None:
     ax.spines[["top", "right"]].set_visible(False)
     fig.tight_layout()
     fig.savefig(IMAGES / "sales_by_market_size.png", dpi=150)
+
+    # --- Market-adjusted analysis ---------------------------------------
+    # Most of the store-to-store spread comes from which market a store is
+    # in, and promotions weren't spread evenly across markets. Comparing
+    # stores within the same market (market fixed effects) removes that.
+    model = smf.ols("SalesInThousands ~ C(Promotion) + C(MarketID)", stores).fit()
+    names = {p: f"C(Promotion)[T.{p}]" for p in (2, 3)}
+    print(f"\nMarket-adjusted model: residual SD = {np.sqrt(model.mse_resid):.2f}K "
+          f"(vs {stores.SalesInThousands.std():.2f}K unadjusted)")
+    print("Pairwise comparisons, adjusted for market (Bonferroni-adjusted p):")
+    raw_diff, adj_diff, adj_ci = {}, {}, {}
+    for a, b in combinations(sorted(groups), 2):
+        contrast = np.zeros(len(model.params))
+        if a in names:
+            contrast[model.params.index.get_loc(names[a])] += 1
+        if b in names:
+            contrast[model.params.index.get_loc(names[b])] -= 1
+        res = model.t_test(contrast)
+        est, se = np.ravel(res.effect)[0], np.ravel(res.sd)[0]
+        p_adj = min(np.ravel(res.pvalue)[0] * 3, 1)
+        label = f"Promo {a} vs {b}"
+        raw_diff[label] = groups[a].mean() - groups[b].mean()
+        adj_diff[label] = est
+        adj_ci[label] = 1.96 * se
+        print(f"  {label}: diff={est:+.2f}K, p_adj={p_adj:.2g}")
+
+    # 5. Raw vs market-adjusted differences
+    fig, ax = plt.subplots(figsize=(6, 4))
+    labels = list(adj_diff)
+    y = np.arange(len(labels))
+    raw_ci = [1.96 * np.sqrt(groups[int(l[6])].var(ddof=1) / len(groups[int(l[6])])
+                             + groups[int(l[-1])].var(ddof=1) / len(groups[int(l[-1])]))
+              for l in labels]
+    ax.errorbar(list(raw_diff.values()), y + 0.15, xerr=raw_ci, fmt="o", color="#999999",
+                capsize=5, label="Unadjusted (95% CI)")
+    ax.errorbar(list(adj_diff.values()), y - 0.15, xerr=list(adj_ci.values()),
+                fmt="o", color="#4C72B0", capsize=5, label="Adjusted for market (95% CI)")
+    ax.axvline(0, color="black", lw=0.8)
+    ax.set_yticks(y, labels)
+    ax.invert_yaxis()
+    ax.set_xlabel("Difference in avg weekly sales per store ($K)")
+    ax.set_title("Comparing stores within the same market")
+    ax.legend(frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.18), ncol=2)
+    ax.spines[["top", "right"]].set_visible(False)
+    fig.tight_layout()
+    fig.savefig(IMAGES / "market_adjusted_differences.png", dpi=150)
+
+    # --- Power: stores per promotion needed to separate Promo 1 and 3 ---
+    power = TTestIndPower()
+    d_raw = raw_diff["Promo 1 vs 3"] / stores.SalesInThousands.std()
+    d_adj = adj_diff["Promo 1 vs 3"] / np.sqrt(model.mse_resid)
+    print("\nStores per promotion for 80% power, Promo 1 vs 3 (alpha = 0.05/3):")
+    print(f"  Unadjusted:          {power.solve_power(d_raw, alpha=0.05 / 3, power=0.8):.0f}")
+    print(f"  Adjusted for market: {power.solve_power(d_adj, alpha=0.05 / 3, power=0.8):.0f}")
 
     print(f"\nCharts saved to {IMAGES}")
 

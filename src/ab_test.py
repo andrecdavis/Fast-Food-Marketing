@@ -1,174 +1,227 @@
-"""Simple A/B(/C) test: which of three promotions sells the most?
+"""A/B/C test: which of three promotions sells the most?
+
+The story in one line: where a store is matters far more than which
+promotion it runs, so promotions are compared *within the same market*.
 
 Run from the project root:
     python src/ab_test.py
 """
 from itertools import combinations
 from pathlib import Path
-import zipfile
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import statsmodels.api as sm
 import statsmodels.formula.api as smf
-from scipy import stats
+from patsy import build_design_matrices
 from statsmodels.stats.power import TTestIndPower
 
 ROOT = Path(__file__).resolve().parents[1]
-RAW = ROOT / "data" / "raw"
+DATA = ROOT / "data" / "raw" / "WA_Marketing-Campaign.csv"
 IMAGES = ROOT / "images"
 IMAGES.mkdir(exist_ok=True)
 
+PROMOS = [1, 2, 3]
 COLORS = {1: "#4C72B0", 2: "#DD8452", 3: "#55A868"}
+GREY = "#999999"
+N_COMPARISONS = 3  # Bonferroni: 3 pairwise comparisons
+FORMULA = "SalesInThousands ~ C(Promotion) + C(MarketID)"
 
 
-def load() -> pd.DataFrame:
-    csv = RAW / "WA_Marketing-Campaign.csv"
-    if not csv.exists():
-        with zipfile.ZipFile(next(RAW.glob("*.zip"))) as z:
-            z.extractall(RAW)
-    return pd.read_csv(csv)
-
-
-def main() -> None:
-    df = load()
-    print(f"Rows: {len(df)}, stores: {df.LocationID.nunique()}, weeks: {df.week.nunique()}")
-
-    # One number per store: average weekly sales over the 4-week test.
-    stores = (
-        df.groupby(["LocationID", "Promotion", "MarketID", "MarketSize"], as_index=False)
-        .SalesInThousands.mean()
-    )
-    groups = {p: g.SalesInThousands.values for p, g in stores.groupby("Promotion")}
-
-    summary = stores.groupby("Promotion").SalesInThousands.agg(["count", "mean", "std"])
-    print("\nAverage weekly sales per store ($K):\n", summary.round(2))
-
-    # Overall test: is there any difference between the three promotions?
-    f, p = stats.f_oneway(*groups.values())
-    print(f"\nOne-way ANOVA: F={f:.2f}, p={p:.4f}")
-
-    # Pairwise Welch t-tests with a Bonferroni correction (3 comparisons).
-    print("\nPairwise comparisons (Welch t-test, Bonferroni-adjusted p):")
-    for a, b in combinations(sorted(groups), 2):
-        t, p = stats.ttest_ind(groups[a], groups[b], equal_var=False)
-        diff = groups[a].mean() - groups[b].mean()
-        print(f"  Promo {a} vs {b}: diff={diff:+.2f}K, p_adj={min(p * 3, 1):.4f}")
-
-    # --- Charts ---------------------------------------------------------
-    # 1. Mean sales per promotion with 95% CI
-    fig, ax = plt.subplots(figsize=(6, 4))
-    means = summary["mean"]
-    ci = 1.96 * summary["std"] / summary["count"] ** 0.5
-    ax.bar([f"Promo {i}" for i in means.index], means, yerr=ci, capsize=6,
-           color=[COLORS[i] for i in means.index])
-    for i, (m, c) in enumerate(zip(means, ci)):
-        ax.text(i, m + c + 1, f"${m:.1f}K", ha="center")
-    ax.set_ylabel("Avg weekly sales per store ($K)")
-    ax.set_title("Average weekly sales by promotion (95% CI)")
-    ax.set_ylim(0, means.max() + ci.max() + 8)
+def style(ax):
     ax.spines[["top", "right"]].set_visible(False)
-    fig.tight_layout()
-    fig.savefig(IMAGES / "sales_by_promotion.png", dpi=150)
 
-    # 2. Distribution of store-level sales
-    fig, ax = plt.subplots(figsize=(6, 4))
-    bp = ax.boxplot(list(groups.values()), patch_artist=True)
-    ax.set_xticks([1, 2, 3], [f"Promo {i}" for i in groups])
-    for patch, i in zip(bp["boxes"], groups):
-        patch.set_facecolor(COLORS[i])
-        patch.set_alpha(0.7)
-    ax.set_ylabel("Avg weekly sales per store ($K)")
-    ax.set_title("Spread of store sales by promotion")
-    ax.spines[["top", "right"]].set_visible(False)
-    fig.tight_layout()
-    fig.savefig(IMAGES / "sales_distribution.png", dpi=150)
 
-    # 3. Weekly trend
-    weekly = df.groupby(["week", "Promotion"]).SalesInThousands.mean().unstack()
-    fig, ax = plt.subplots(figsize=(6, 4))
-    for p_ in weekly.columns:
-        ax.plot(weekly.index, weekly[p_], marker="o", color=COLORS[p_], label=f"Promo {p_}")
-    ax.set_xticks(weekly.index)
-    ax.set_xlabel("Week")
-    ax.set_ylabel("Avg sales per store ($K)")
-    ax.set_title("Weekly sales stay ranked the same")
-    ax.legend(frameon=False)
-    ax.spines[["top", "right"]].set_visible(False)
+def save(fig, name):
     fig.tight_layout()
-    fig.savefig(IMAGES / "weekly_trend.png", dpi=150)
+    fig.savefig(IMAGES / name, dpi=150)
+    plt.close(fig)
 
-    # 4. By market size
-    by_size = stores.groupby(["MarketSize", "Promotion"]).SalesInThousands.mean().unstack()
-    by_size = by_size.loc[["Small", "Medium", "Large"]]
-    print("\nAverage weekly sales by market size ($K):\n", by_size.round(2))
-    fig, ax = plt.subplots(figsize=(6, 4))
-    width = 0.27
-    for k, p_ in enumerate(by_size.columns):
-        ax.bar([x + (k - 1) * width for x in range(3)], by_size[p_], width,
-               color=COLORS[p_], label=f"Promo {p_}")
-    ax.set_xticks(range(3), by_size.index)
-    ax.set_xlabel("Market size")
-    ax.set_ylabel("Avg weekly sales per store ($K)")
-    ax.set_title("Sales by promotion within each market size")
-    ax.legend(frameon=False)
-    ax.spines[["top", "right"]].set_visible(False)
-    fig.tight_layout()
-    fig.savefig(IMAGES / "sales_by_market_size.png", dpi=150)
 
-    # --- Market-adjusted analysis ---------------------------------------
-    # Most of the store-to-store spread comes from which market a store is
-    # in, and promotions weren't spread evenly across markets. Comparing
-    # stores within the same market (market fixed effects) removes that.
-    model = smf.ols("SalesInThousands ~ C(Promotion) + C(MarketID)", stores).fit()
-    names = {p: f"C(Promotion)[T.{p}]" for p in (2, 3)}
-    print(f"\nMarket-adjusted model: residual SD = {np.sqrt(model.mse_resid):.2f}K "
-          f"(vs {stores.SalesInThousands.std():.2f}K unadjusted)")
-    print("Pairwise comparisons, adjusted for market (Bonferroni-adjusted p):")
-    raw_diff, adj_diff, adj_ci = {}, {}, {}
-    for a, b in combinations(sorted(groups), 2):
+def adjusted_means(model, data):
+    """Average sales each promotion would get if run in every store's market.
+
+    Returns {promo: (mean, 95% CI half-width)}.
+    """
+    out = {}
+    for p in PROMOS:
+        (design,) = build_design_matrices([model.model.data.design_info],
+                                          data.assign(Promotion=p), return_type="dataframe")
+        res = model.t_test(design[model.params.index].mean().values)
+        out[p] = (np.ravel(res.effect)[0], 1.96 * np.ravel(res.sd)[0])
+    return out
+
+
+def pairwise(model):
+    """Market-adjusted pairwise differences: {(a, b): (diff, ci, bonferroni p)}."""
+    out = {}
+    names = {p: f"C(Promotion)[T.{p}]" for p in PROMOS[1:]}
+    for a, b in combinations(PROMOS, 2):
         contrast = np.zeros(len(model.params))
         if a in names:
             contrast[model.params.index.get_loc(names[a])] += 1
         if b in names:
             contrast[model.params.index.get_loc(names[b])] -= 1
         res = model.t_test(contrast)
-        est, se = np.ravel(res.effect)[0], np.ravel(res.sd)[0]
-        p_adj = min(np.ravel(res.pvalue)[0] * 3, 1)
-        label = f"Promo {a} vs {b}"
-        raw_diff[label] = groups[a].mean() - groups[b].mean()
-        adj_diff[label] = est
-        adj_ci[label] = 1.96 * se
-        print(f"  {label}: diff={est:+.2f}K, p_adj={p_adj:.2g}")
+        p_adj = min(np.ravel(res.pvalue)[0] * N_COMPARISONS, 1)
+        out[(a, b)] = (np.ravel(res.effect)[0], 1.96 * np.ravel(res.sd)[0], p_adj)
+    return out
 
-    # 5. Raw vs market-adjusted differences
+
+def main() -> None:
+    df = pd.read_csv(DATA)
+    print(f"Rows: {len(df)}, stores: {df.LocationID.nunique()}, "
+          f"markets: {df.MarketID.nunique()}, weeks: {df.week.nunique()}")
+
+    # One number per store: its average weekly sales over the 4-week test.
+    stores = (
+        df.groupby(["LocationID", "Promotion", "MarketID", "MarketSize"], as_index=False)
+        .SalesInThousands.mean()
+    )
+
+    # ------------------------------------------------------------------
+    # 1. Location drives sales, and promotions weren't spread evenly.
+    # ------------------------------------------------------------------
+    market_avg = stores.groupby("MarketID").SalesInThousands.mean().sort_values()
+    mix = pd.crosstab(stores.MarketID, stores.Promotion)
+    print("\nAverage weekly sales per store by market ($K):\n", market_avg.round(1).to_dict())
+    print("\nStores per market and promotion:\n", mix)
+
+    order = list(market_avg.index)
+    rng = np.random.default_rng(0)
+    fig, ax = plt.subplots(figsize=(8, 4.5))
+    for i, m in enumerate(order):
+        ax.hlines(market_avg[m], i - 0.38, i + 0.38, color="black", lw=1.2, zorder=1)
+    for p in PROMOS:
+        s = stores[stores.Promotion == p]
+        x = s.MarketID.map({m: i for i, m in enumerate(order)}) + (p - 2) * 0.22
+        x = x + rng.uniform(-0.06, 0.06, len(s))
+        ax.scatter(x, s.SalesInThousands, s=22, color=COLORS[p], label=f"Promo {p}", zorder=2)
+    ax.set_xticks(range(len(order)), [f"M{m}" for m in order])
+    ax.set_xlabel("Market (sorted by average sales; line = market average)")
+    ax.set_ylabel("Avg weekly sales per store ($K)")
+    ax.set_title("Which market a store is in matters more than its promotion")
+    ax.legend(frameon=False, ncol=3, loc="upper left")
+    style(ax)
+    save(fig, "stores_by_market.png")
+
+    # ------------------------------------------------------------------
+    # 2. Compare promotions within the same market (market fixed effects).
+    # ------------------------------------------------------------------
+    model = smf.ols(FORMULA, stores).fit()
+    anova = sm.stats.anova_lm(model, typ=2)
+    resid_sd = np.sqrt(model.mse_resid)
+    raw_sd = stores.SalesInThousands.std()
+    print(f"\nStore-to-store spread: {raw_sd:.2f}K overall, "
+          f"{resid_sd:.2f}K within the same market")
+    print(f"Market explains {model.rsquared:.0%} of the variation together with promotion")
+    print("\nANOVA (promotion, controlling for market):\n", anova.round(4))
+
+    adj = adjusted_means(model, stores)
+    raw = stores.groupby("Promotion").SalesInThousands.agg(["count", "mean", "std"])
+    print("\nAvg weekly sales per store ($K): simple vs market-adjusted")
+    for p in PROMOS:
+        print(f"  Promo {p}: n={raw.loc[p, 'count']}, simple={raw.loc[p, 'mean']:.2f}, "
+              f"adjusted={adj[p][0]:.2f} ± {adj[p][1]:.2f}")
+
+    pairs = pairwise(model)
+    print("\nPairwise differences, within market (Bonferroni-adjusted p):")
+    for (a, b), (d, ci, p) in pairs.items():
+        simple = raw.loc[a, "mean"] - raw.loc[b, "mean"]
+        print(f"  Promo {a} vs {b}: adjusted={d:+.2f}K ± {ci:.2f}, p_adj={p:.2g} "
+              f"(simple={simple:+.2f}K)")
+
+    # Chart: market-adjusted average sales per promotion.
     fig, ax = plt.subplots(figsize=(6, 4))
-    labels = list(adj_diff)
-    y = np.arange(len(labels))
-    raw_ci = [1.96 * np.sqrt(groups[int(l[6])].var(ddof=1) / len(groups[int(l[6])])
-                             + groups[int(l[-1])].var(ddof=1) / len(groups[int(l[-1])]))
-              for l in labels]
-    ax.errorbar(list(raw_diff.values()), y + 0.15, xerr=raw_ci, fmt="o", color="#999999",
-                capsize=5, label="Unadjusted (95% CI)")
-    ax.errorbar(list(adj_diff.values()), y - 0.15, xerr=list(adj_ci.values()),
-                fmt="o", color="#4C72B0", capsize=5, label="Adjusted for market (95% CI)")
+    means = [adj[p][0] for p in PROMOS]
+    cis = [adj[p][1] for p in PROMOS]
+    ax.bar([f"Promo {p}" for p in PROMOS], means, yerr=cis, capsize=6,
+           color=[COLORS[p] for p in PROMOS])
+    for i, (m, c) in enumerate(zip(means, cis)):
+        ax.text(i, m + c + 1, f"${m:.1f}K", ha="center")
+    ax.set_ylabel("Avg weekly sales per store ($K)")
+    ax.set_title("Sales by promotion, compared within the same market\n(95% CI)")
+    ax.set_ylim(0, max(means) + max(cis) + 8)
+    style(ax)
+    save(fig, "sales_by_promotion.png")
+
+    # Chart: why the market comparison matters (simple vs adjusted differences).
+    groups = {p: stores.loc[stores.Promotion == p, "SalesInThousands"] for p in PROMOS}
+    fig, ax = plt.subplots(figsize=(6, 4))
+    y = np.arange(len(pairs))
+    labels = [f"Promo {a} vs {b}" for a, b in pairs]
+    simple_d = [groups[a].mean() - groups[b].mean() for a, b in pairs]
+    simple_ci = [1.96 * np.sqrt(groups[a].var() / len(groups[a]) + groups[b].var() / len(groups[b]))
+                 for a, b in pairs]
+    ax.errorbar(simple_d, y + 0.15, xerr=simple_ci, fmt="o", color=GREY, capsize=5,
+                label="Ignoring market")
+    ax.errorbar([v[0] for v in pairs.values()], y - 0.15, xerr=[v[1] for v in pairs.values()],
+                fmt="o", color=COLORS[1], capsize=5, label="Within the same market")
     ax.axvline(0, color="black", lw=0.8)
     ax.set_yticks(y, labels)
     ax.invert_yaxis()
-    ax.set_xlabel("Difference in avg weekly sales per store ($K)")
-    ax.set_title("Comparing stores within the same market")
+    ax.set_xlabel("Difference in avg weekly sales per store ($K, 95% CI)")
+    ax.set_title("Comparing within markets removes the noise")
     ax.legend(frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.18), ncol=2)
-    ax.spines[["top", "right"]].set_visible(False)
-    fig.tight_layout()
-    fig.savefig(IMAGES / "market_adjusted_differences.png", dpi=150)
+    style(ax)
+    save(fig, "market_adjusted_differences.png")
 
-    # --- Power: stores per promotion needed to separate Promo 1 and 3 ---
+    # ------------------------------------------------------------------
+    # 3. Does the result hold up? Same within-market comparison, by week
+    #    and by market size.
+    # ------------------------------------------------------------------
+    weekly = {}
+    for w, g in df.groupby("week"):
+        m = smf.ols(FORMULA, g).fit()
+        weekly[w] = {p: v[0] for p, v in adjusted_means(m, g).items()}
+    weekly = pd.DataFrame(weekly).T
+    print("\nMarket-adjusted sales by week ($K):\n", weekly.round(2))
+
+    fig, ax = plt.subplots(figsize=(6, 4))
+    for p in PROMOS:
+        ax.plot(weekly.index, weekly[p], marker="o", color=COLORS[p], label=f"Promo {p}")
+    ax.set_xticks(weekly.index)
+    ax.set_xlabel("Week")
+    ax.set_ylabel("Avg sales per store ($K)")
+    ax.set_title("Same ranking every week (within-market comparison)")
+    ax.legend(frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.15), ncol=3)
+    style(ax)
+    save(fig, "weekly_trend.png")
+
+    by_size = {}
+    for size, g in stores.groupby("MarketSize"):
+        m = smf.ols(FORMULA, g).fit()
+        by_size[size] = {p: v[0] for p, v in adjusted_means(m, g).items()}
+    by_size = pd.DataFrame(by_size).T.loc[["Small", "Medium", "Large"]]
+    print("\nMarket-adjusted sales by market size ($K):\n", by_size.round(2))
+
+    fig, ax = plt.subplots(figsize=(6, 4))
+    width = 0.27
+    for k, p in enumerate(PROMOS):
+        ax.bar([x + (k - 1) * width for x in range(3)], by_size[p], width,
+               color=COLORS[p], label=f"Promo {p}")
+    ax.set_xticks(range(3), by_size.index)
+    ax.set_xlabel("Market size")
+    ax.set_ylabel("Avg weekly sales per store ($K)")
+    ax.set_title("Within-market comparison, by market size")
+    ax.legend(frameon=False)
+    style(ax)
+    save(fig, "sales_by_market_size.png")
+
+    # ------------------------------------------------------------------
+    # 4. Power: why ignoring market couldn't separate Promo 1 and 3.
+    # ------------------------------------------------------------------
     power = TTestIndPower()
-    d_raw = raw_diff["Promo 1 vs 3"] / stores.SalesInThousands.std()
-    d_adj = adj_diff["Promo 1 vs 3"] / np.sqrt(model.mse_resid)
-    print("\nStores per promotion for 80% power, Promo 1 vs 3 (alpha = 0.05/3):")
-    print(f"  Unadjusted:          {power.solve_power(d_raw, alpha=0.05 / 3, power=0.8):.0f}")
-    print(f"  Adjusted for market: {power.solve_power(d_adj, alpha=0.05 / 3, power=0.8):.0f}")
+    alpha = 0.05 / N_COMPARISONS
+    n_per_group = int(raw["count"].mean())
+    d_simple = (raw.loc[1, "mean"] - raw.loc[3, "mean"]) / raw_sd
+    d_within = pairs[(1, 3)][0] / resid_sd
+    print(f"\nPower for Promo 1 vs 3 with ~{n_per_group} stores per promotion (alpha = 0.05/3):")
+    print(f"  Ignoring market: {power.power(d_simple, nobs1=n_per_group, alpha=alpha):.0%}, "
+          f"stores needed for 80%: {power.solve_power(d_simple, alpha=alpha, power=0.8):.0f}")
+    print(f"  Within market:   {power.power(d_within, nobs1=n_per_group, alpha=alpha):.0%}, "
+          f"stores needed for 80%: {power.solve_power(d_within, alpha=alpha, power=0.8):.0f}")
 
     print(f"\nCharts saved to {IMAGES}")
 

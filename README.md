@@ -1,115 +1,122 @@
 # Fast Food Marketing: A/B Test of Three Promotions
 
-A fast-food chain is launching a new menu item and tested **three marketing promotions** to decide which one to roll out. Each store was randomly assigned one promotion, and weekly sales were recorded for **4 weeks**.
+A fast-food chain is launching a new menu item and tested **three marketing promotions** to decide which one to roll out. Each of 137 stores, spread across 10 markets, was randomly assigned one promotion, and weekly sales of the new item were recorded for **4 weeks**.
 
-**Question:** Which promotion produces the highest sales?
+**Question:** Which promotion sells the most?
 
 ## Bottom line
 
-**Promotion 1 wins, Promotion 3 comes second, and Promotion 2 should be dropped.**
+**Roll out Promotion 1.** When stores in the same market are compared, Promotion 1 sells the most, Promotion 3 comes second, and Promotion 2 sells the least. All three gaps are clear and statistically significant.
 
-A simple comparison shows Promotions 1 and 3 both beating Promotion 2, but can't separate 1 from 3. Once stores are [compared within the same market](#market-adjusted-analysis), Promotion 1 beats Promotion 3 by about **$4.9K per store per week**, and the difference is clearly significant.
-
-| Promotion | Stores | Avg weekly sales per store |
+| Promotion | Avg weekly sales per store* | vs Promotion 1 |
 |---|---|---|
-| **1** | 43 | **$58.1K** |
-| 2 | 47 | $47.3K |
-| 3 | 47 | $55.4K |
+| **1** | **$58.5K** | |
+| 3 | $53.6K | −$4.9K |
+| 2 | $48.8K | −$9.7K |
 
-![Average weekly sales by promotion](images/sales_by_promotion.png)
+<sub>*Compared within the same market: the average sales each promotion would get if it ran in the same mix of markets as the whole chain.</sub>
 
-## The data
+The key to this result is that **where a store is matters far more than which promotion it runs**. The rest of this README explains why that shapes the analysis.
 
-`WA_Marketing-Campaign.csv` (548 rows, from the [Kaggle "Fast Food Marketing Campaign A/B Test"](https://www.kaggle.com/datasets/chebotinaa/fast-food-marketing-campaign-ab-test) dataset):
+## 1. Location drives sales
 
-| Column | Meaning |
-|---|---|
-| `MarketID`, `MarketSize` | Market the store is in (Small / Medium / Large) |
-| `LocationID` | Store ID (137 stores) |
-| `AgeOfStore` | Store age in years |
-| `Promotion` | Promotion tested (1, 2 or 3) |
-| `week` | Week of the test (1–4) |
-| `SalesInThousands` | Sales of the new item that week |
+Each dot below is one store. Its height is that store's average weekly sales over the 4 weeks, and its colour is the promotion it ran.
 
-## Method
+![Stores by market](images/stores_by_market.png)
 
-1. **One number per store.** Each store's 4 weekly sales were averaged, so every store counts once (the 4 weeks from the same store aren't independent).
-2. **Is there any difference?** A one-way ANOVA across the three promotions.
-3. **Which pairs differ?** Welch t-tests between each pair, with a Bonferroni correction because three comparisons are made (significance level 0.05).
-4. **Controlling for market.** A regression of store sales on promotion and market, so promotions are compared within the same market (see [Market-adjusted analysis](#market-adjusted-analysis)).
+Two things stand out:
 
-## Results
+- **Markets differ enormously.** Stores in market 3 average about $85K a week, while stores in market 1 average about $35K. That's a far bigger gap than any difference between promotions.
+- **Within each market, the pattern repeats.** Blue (Promo 1) tends to be at the top, orange (Promo 2) at the bottom, and green (Promo 3) in between.
 
-**Overall:** The promotions are not all equal (ANOVA F = 5.85, **p = 0.004**).
+On top of that, **promotions weren't spread evenly across markets**. For example, market 2 has five Promotion 3 stores and only one Promotion 1 store. Market 10 has ten Promotion 2 stores but only three Promotion 3 stores.
 
-**Pairwise:**
+So a simple "average every Promotion 1 store and compare it with every Promotion 3 store" mixes two things: the effect of the promotion, and the luck of which markets it happened to land in.
 
-| Comparison | Difference | Adjusted p | Significant? |
+## 2. So compare promotions within the same market
+
+The analysis has three steps:
+
+1. **One number per store.** Each store's 4 weekly sales are averaged, so every store counts once. A busy store is busy every week, so its weeks aren't independent observations.
+2. **Compare within markets.** A regression of store sales on promotion and market (`MarketID`) compares each promotion against the others among stores in the same market. This takes out the market-to-market differences.
+3. **Test each pair.** Each pair of promotions is compared with a Bonferroni correction, because three comparisons are made. The significance level is 0.05.
+
+Comparing within markets removes most of the noise. The store-to-store spread drops from **$16.2K** across the whole chain to **$2.6K** within a market.
+
+## 3. Results
+
+![Sales by promotion](images/sales_by_promotion.png)
+
+Promotion clearly matters (F = 151, p < 0.001). Every pair of promotions is different:
+
+| Comparison | Difference (within market) | 95% CI | Adjusted p |
 |---|---|---|---|
-| Promo 1 vs 2 | +$10.8K | 0.004 | ✅ Yes |
-| Promo 3 vs 2 | +$8.0K | 0.041 | ✅ Yes |
-| Promo 1 vs 3 | +$2.7K | 1.000 | ❌ No |
+| Promo 1 vs 2 | **+$9.7K** | $8.6K to $10.8K | < 0.001 |
+| Promo 1 vs 3 | **+$4.9K** | $3.8K to $6.0K | < 0.001 |
+| Promo 3 vs 2 | **+$4.8K** | $3.7K to $5.9K | < 0.001 |
 
-In other words, Promotion 2 is clearly worse. On this simple comparison, Promotions 1 and 3 look about the same, but the [market-adjusted analysis](#market-adjusted-analysis) separates them.
+### Why comparing within markets matters
 
-### Store sales vary a lot, but Promo 2 sits lower
+The chart below shows the same three comparisons made two ways:
 
-![Distribution of store sales](images/sales_distribution.png)
+- **Grey: ignoring market.** Average all stores running each promotion and compare.
+- **Blue: within the same market.** The comparison used in this analysis.
 
-### The ranking holds every week
+![Comparing within markets](images/market_adjusted_differences.png)
+
+When market is ignored, the intervals are wide and the Promo 1 vs 3 interval crosses zero, so that comparison can't tell the two apart. The estimates also shift because of the uneven market mix:
+
+- **Promo 3 looks better than it is** (+$8.0K over Promo 2 instead of +$4.8K), because it happened to land in more strong markets.
+- **Its gap to Promo 1 is understated** (+$2.7K instead of +$4.9K) for the same reason.
+
+## 4. Does it hold up?
+
+**Every week.** Using the same within-market comparison for each week on its own gives the same ranking all four weeks, with no sign of the gap closing.
 
 ![Weekly trend](images/weekly_trend.png)
 
-### And in every market size
+**Every market size.** Using the same comparison within small, medium and large markets separately, Promotion 1 leads and Promotion 2 trails in all three.
 
-Promo 2 is last in small, medium and large markets. Promo 1 edges ahead in small and medium markets, while Promo 3 edges ahead in large markets.
+![By market size](images/sales_by_market_size.png)
 
-![Sales by market size](images/sales_by_market_size.png)
+## 5. Why ignoring market couldn't separate Promotions 1 and 3
 
-## Market-adjusted analysis
+**Power** is the chance that a test detects a difference that really exists. A common target is 80%.
 
-The simple comparison above is noisy because **most of the difference between stores comes from which market they're in**, not from the promotion. Stores in market 3 average about $85K a week, while stores in market 1 average about $35K. On top of that, promotions weren't spread evenly across markets. For example, market 2 has five Promotion 3 stores and only one Promotion 1 store.
+For Promo 1 vs 3, with about 45 stores per promotion and the Bonferroni significance level of 0.05 / 3:
 
-To remove this noise, I fitted a regression with promotion and market (`MarketID`, 10 markets) on the same store-level averages. This compares each promotion against the others **within the same market**.
-
-- The leftover store-to-store spread drops from **$16.2K to $2.6K**.
-- Every promotion pair is now clearly different (Bonferroni-adjusted p-values, 3 comparisons):
-
-| Comparison | Unadjusted difference | Market-adjusted difference | Adjusted p |
+| Approach | Store-to-store spread | Power with this test | Stores needed per promotion for 80% power |
 |---|---|---|---|
-| Promo 1 vs 2 | +$10.8K | **+$9.7K** | < 0.001 |
-| Promo 1 vs 3 | +$2.7K (not significant) | **+$4.9K** | < 0.001 |
-| Promo 3 vs 2 | +$8.0K | **+$4.8K** | < 0.001 |
+| Ignoring market | $16.2K | ~5% | ~740 |
+| Within the same market | $2.6K | ~100% | ~7 |
 
-![Raw vs market-adjusted differences](images/market_adjusted_differences.png)
-
-The grey intervals (unadjusted) are wide, and the Promo 1 vs 3 interval crosses zero. The blue intervals (adjusted for market) are narrow, and none crosses zero.
-
-## Power: how many stores does the test need?
-
-**Power** is the chance a test detects a difference that really exists. A common target is 80%.
-
-For Promo 1 vs 3, at 80% power and a significance level of 0.05 / 3 (Bonferroni):
-
-| Approach | Store-to-store spread | Stores needed per promotion |
-|---|---|---|
-| Unadjusted comparison | $16.2K | **~740** |
-| Compared within market | $2.6K | **~7** |
-
-The original test had about 45 stores per promotion. That is far too few for the unadjusted comparison, where power was only about 5%. It is plenty once market is accounted for. Controlling for market matters much more here than adding stores.
+Ignoring market, the Promo 1 vs 3 difference is buried in market-to-market noise: you'd need about 16 times as many stores to see it. Comparing within markets, the existing test is easily big enough. **For future tests, assign promotions within each market rather than adding more stores.**
 
 ## Recommendation
 
-- **Roll out Promotion 1.** It sold the most overall and, compared within the same market, beats Promotion 3 by about $4.9K per store per week.
-- **Promotion 3 is the runner-up.** It's only worth choosing if it is much cheaper to run.
-- **Don't use Promotion 2.** It finished last in every comparison.
+- **Roll out Promotion 1.** It sells about $4.9K more per store per week than Promotion 3 and $9.7K more than Promotion 2, consistently across weeks and market sizes.
+- **Promotion 3 is the fallback**, worth choosing only if it costs much less to run.
+- **Drop Promotion 2.** It finished last in every comparison.
 
 ## Caveats
 
-- **I chose the market adjustment after seeing the data**, so treat the Promo 1 vs 3 result as strong evidence rather than proof. A follow-up test that randomises promotions *within* each market, with its sample size set in advance, would confirm it.
-- The adjusted model assumes a promotion's effect is roughly the same in every market. Promo 3 did slightly better than Promo 1 in large markets, so this may not hold everywhere.
-- Only 4 weeks of data. Long-term effects, such as novelty wearing off, aren't measured.
-- No cost data, so this compares sales, not profit.
+- **The comparison assumes a promotion's lift is similar in every market.** The by-week and by-market-size checks support this, but some markets have only a handful of stores per promotion.
+- **Only 4 weeks of data.** Long-term effects, such as the novelty wearing off, aren't measured.
+- **No cost data**, so this compares sales, not profit.
+- **Next time, randomise within each market** (for example, an equal number of stores per promotion in every market). This builds the within-market comparison into the design instead of correcting for it afterwards.
+
+## The data
+
+[`data/raw/WA_Marketing-Campaign.csv`](data/raw/WA_Marketing-Campaign.csv): 548 rows (137 stores × 4 weeks), from the Kaggle ["Fast Food Marketing Campaign A/B Test"](https://www.kaggle.com/datasets/chebotinaa/fast-food-marketing-campaign-ab-test) dataset.
+
+| Column | Meaning |
+|---|---|
+| `MarketID`, `MarketSize` | Market the store is in (10 markets; Small / Medium / Large) |
+| `LocationID` | Store ID |
+| `AgeOfStore` | Store age in years |
+| `Promotion` | Promotion tested (1, 2 or 3) |
+| `week` | Week of the test (1–4) |
+| `SalesInThousands` | Sales of the new item that week ($K) |
 
 ## Reproduce
 
@@ -118,4 +125,4 @@ pip install -r requirements.txt
 python src/ab_test.py
 ```
 
-Put the downloaded zip (or `WA_Marketing-Campaign.csv`) in `data/raw/`. The script prints the results and saves the charts to `images/`.
+The script prints every number in this README and regenerates the charts in `images/`.

@@ -8,9 +8,10 @@ venv/
 # Environment & secrets
 .env
 
-# Raw data
+# Raw data: keep the dataset CSV, ignore everything else (e.g. downloaded zips)
 data/raw/*
 !data/raw/.gitkeep
+!data/raw/WA_Marketing-Campaign.csv
 
 # OS
 .DS_Store
